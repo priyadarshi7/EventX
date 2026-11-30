@@ -1,8 +1,8 @@
 // Package jwtverify checks access tokens issued by the auth service. It holds only the PUBLIC
 // key: the waiting room can verify tokens but can never mint them.
 //
-// Copied from booking on purpose (each service is its own module); a shared package is on the
-// list in docs/PROGRESS.md.
+// Copied from booking on purpose (each service is its own module); a shared package is a
+// known follow-up.
 package jwtverify
 
 import (

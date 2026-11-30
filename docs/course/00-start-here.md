@@ -125,7 +125,7 @@ eventX/
   scripts/
     run_service.py              starts any service with the right environment
     seed_dev.py                 fills the dev database with sample data
-  docs/                         plan, progress log, this course
+  docs/                         plan, this course
 ```
 
 Each service is its **own Go module** (`go.mod`). That is intentional: it keeps dependencies per service, and forces you to share code only on purpose. The single shared module is `libs/obs`.

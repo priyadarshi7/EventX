@@ -130,4 +130,4 @@ Rules we kept:
 - [ ] The journey above works with the **mock** and with **Razorpay test mode**
 - [ ] Kafka stop/start drill and one alert fired and cleared
 - [ ] No secret in `git status`; `.env.example` files are current
-- [ ] `docs/PROGRESS.md` updated with decisions **and the gaps you accepted**
+- [ ] Decisions written down, **and the gaps you accepted**

@@ -1,0 +1,46 @@
+syntax = "proto3";
+
+package eventx.catalog.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/priyadarshi7/eventx/libs/pb/gen/eventx/catalog/v1;catalogv1";
+
+// Shows is how booking learns about a show it does not own (it builds the seats from the layout).
+service ShowService {
+  // GetShow returns everything needed to provision a show's seats.
+  //
+  // Errors: NOT_FOUND (an answer, not a failure: it must never trip a circuit breaker),
+  // INVALID_ARGUMENT. UNAVAILABLE / DEADLINE_EXCEEDED / INTERNAL mean "could not find out".
+  rpc GetShow(GetShowRequest) returns (GetShowResponse);
+}
+
+message GetShowRequest {
+  string id = 1;
+}
+
+message GetShowResponse {
+  Show show = 1;
+}
+
+message Show {
+  string id = 1;
+  string event_id = 2;
+  google.protobuf.Timestamp starts_at = 3;
+  string screen_name = 4;
+  string venue_name = 5;
+  repeated TierPrice prices = 6;
+  repeated LayoutRow layout = 7;
+}
+
+message TierPrice {
+  string tier = 1;
+  int32 price_paise = 2;
+}
+
+// LayoutRow: row "A" with 12 seats in tier "gold" becomes seats A1..A12.
+message LayoutRow {
+  string row = 1;
+  int32 seats = 2;
+  string tier = 3;
+}

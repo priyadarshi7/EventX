@@ -1,0 +1,26 @@
+server.exe
+.env
+# Go build output
+*.exe
+/bin/
+
+# Load test output (reports, logs, throwaway keys)
+loadtest/.out/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Node (frontend, later)
+node_modules/
+.next/
+
+# Local editor tool settings
+.mcp.json
+
+# Downloaded at dev/build time; the font licence does not allow sharing the files
+web/src/fonts/*.woff2
+
+# Python
+__pycache__/

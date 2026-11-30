@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package eventx.auth.v1;
+
+option go_package = "github.com/priyadarshi7/eventx/libs/pb/gen/eventx/auth/v1;authv1";
+
+// Users is what other SERVICES may ask auth about an account. Only what a notification needs is
+// returned: never the password hash, never the role.
+service UserService {
+  // GetUser returns the account's contact details.
+  //
+  // Errors: NOT_FOUND (no such user: a definitive answer), INVALID_ARGUMENT (not a UUID).
+  // UNAVAILABLE / INTERNAL / UNAUTHENTICATED are an outage or our own misconfiguration, never
+  // "the user does not exist".
+  rpc GetUser(GetUserRequest) returns (GetUserResponse);
+}
+
+message GetUserRequest {
+  string id = 1;
+}
+
+message GetUserResponse {
+  User user = 1;
+}
+
+message User {
+  string id = 1;
+  string email = 2;
+  string name = 3;
+}

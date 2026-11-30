@@ -1,0 +1,107 @@
+# Unit tests for the waiting room's alerts: made-up series in, expected alerts out.
+#
+#   docker run --rm -v "$PWD/deploy/observability:/w" -w /w --entrypoint promtool \
+#     prom/prometheus:v2.55.1 test rules alerts_test.yml
+#
+# "a+bxN" means: start at a, add b, N times, one step per interval.
+rule_files:
+  - alerts.yml
+evaluation_interval: 30s
+
+tests:
+  # Waiting buyers, sale started, and no admissions counter at all (a fresh copy that never
+  # managed to admit anyone).
+  - name: nobody is let in and the counter does not exist
+    interval: 30s
+    input_series:
+      - { series: 'eventx_waitingroom_waiting{event="e1", instance="a"}', values: "500+0x20" }
+      - { series: 'eventx_waitingroom_selling{event="e1", instance="a"}', values: "1+0x20" }
+    alert_rule_test:
+      - { eval_time: 1m, alertname: WaitingRoomNotAdmitting, exp_alerts: [] }
+      - eval_time: 5m
+        alertname: WaitingRoomNotAdmitting
+        exp_alerts:
+          - exp_labels: { severity: critical, event: e1 }
+            exp_annotations:
+              summary: "buyers are waiting for event e1 and nobody is being let in"
+              action: "Is the waiting room running, and can it reach Redis? Look for 'admission round failed' in its log."
+
+  - name: one copy admitting is enough
+    interval: 30s
+    input_series:
+      - { series: 'eventx_waitingroom_waiting{event="e1", instance="a"}', values: "500+0x20" }
+      - { series: 'eventx_waitingroom_selling{event="e1", instance="a"}', values: "1+0x20" }
+      - { series: 'eventx_waitingroom_admissions_total{event="e1", instance="a"}', values: "0+0x20" }
+      - { series: 'eventx_waitingroom_admissions_total{event="e1", instance="b"}', values: "0+50x20" }
+    alert_rule_test:
+      - { eval_time: 5m, alertname: WaitingRoomNotAdmitting, exp_alerts: [] }
+
+  - name: waiting before the sale is not a fault, nor is an empty line
+    interval: 30s
+    input_series:
+      - { series: 'eventx_waitingroom_waiting{event="lobby"}', values: "500+0x20" }
+      - { series: 'eventx_waitingroom_selling{event="lobby"}', values: "0+0x20" }
+      - { series: 'eventx_waitingroom_waiting{event="done"}', values: "0+0x20" }
+      - { series: 'eventx_waitingroom_selling{event="done"}', values: "1+0x20" }
+    alert_rule_test:
+      - { eval_time: 5m, alertname: WaitingRoomNotAdmitting, exp_alerts: [] }
+
+  - name: redis is unreachable
+    interval: 30s
+    input_series:
+      - { series: 'eventx_waitingroom_redis_up{instance="a"}', values: "1 1 0 0 0 0 0 0 0" }
+    alert_rule_test:
+      - { eval_time: 30s, alertname: WaitingRoomCannotReachRedis, exp_alerts: [] }
+      - eval_time: 3m
+        alertname: WaitingRoomCannotReachRedis
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: a }
+            exp_annotations:
+              summary: "the waiting room cannot read its queues: nobody new gets in"
+              action: "Check Redis. Admitted buyers can still finish. To open a sale to everyone, switch its queue off in the admin page."
+
+  - name: a wrong key rejects every pass
+    interval: 30s
+    input_series:
+      - { series: 'eventx_booking_gate_refusals_total{reason="invalid"}', values: "0+30x20" }
+      - { series: 'eventx_booking_passes_accepted_total', values: "0+0x20" }
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: AdmissionPassesAllRejected
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "booking rejects every admission pass as invalid: admitted buyers cannot buy"
+              action: "PASS_PUBLIC_KEY (booking) must be the public half of PASS_SEED (waiting room)."
+
+  - name: some forgeries beside working passes are not a key mismatch
+    interval: 30s
+    input_series:
+      - { series: 'eventx_booking_gate_refusals_total{reason="invalid"}', values: "0+30x20" }
+      - { series: 'eventx_booking_passes_accepted_total', values: "0+5x20" }
+    alert_rule_test:
+      - { eval_time: 8m, alertname: AdmissionPassesAllRejected, exp_alerts: [] }
+
+  - name: expired passes alone are normal
+    interval: 30s
+    input_series:
+      - { series: 'eventx_booking_gate_refusals_total{reason="expired"}', values: "0+300x20" }
+      - { series: 'eventx_booking_passes_accepted_total', values: "0+0x20" }
+    alert_rule_test:
+      - { eval_time: 8m, alertname: AdmissionPassesAllRejected, exp_alerts: [] }
+
+  - name: most turns go to absent buyers
+    interval: 30s
+    input_series:
+      - { series: 'eventx_waitingroom_skipped_total{event="e1"}', values: "0+20x60" }
+      - { series: 'eventx_waitingroom_admissions_total{event="e1"}', values: "0+5x60" }
+      - { series: 'eventx_waitingroom_skipped_total{event="fine"}', values: "0+1x60" }
+      - { series: 'eventx_waitingroom_admissions_total{event="fine"}', values: "0+50x60" }
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: WaitingRoomManyAbsent
+        exp_alerts:
+          - exp_labels: { severity: warning, event: e1 }
+            exp_annotations:
+              summary: "event e1: most turns go to buyers who are no longer there"
+              action: "A long queue loses people, but a broken waiting page looks the same: check the gateway's 429 and 5xx answers on the queue routes."

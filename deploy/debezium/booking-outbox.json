@@ -1,0 +1,46 @@
+{
+  "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+  "tasks.max": "1",
+
+  "database.hostname": "db",
+  "database.port": "5432",
+  "database.user": "debezium",
+  "database.password": "${env:DEBEZIUM_DB_PASSWORD}",
+  "database.dbname": "booking",
+  "topic.prefix": "eventx.booking",
+
+  "plugin.name": "pgoutput",
+  "slot.name": "eventx_booking_outbox",
+  "slot.drop.on.stop": "false",
+  "publication.name": "eventx_outbox",
+  "publication.autocreate.mode": "disabled",
+  "table.include.list": "public.outbox_events",
+  "snapshot.mode": "when_needed",
+  "snapshot.select.statement.overrides": "public.outbox_events",
+  "snapshot.select.statement.overrides.public.outbox_events": "SELECT * FROM public.outbox_events ORDER BY id",
+  "tombstones.on.delete": "false",
+
+  "heartbeat.interval.ms": "10000",
+  "heartbeat.action.query": "SELECT pg_logical_emit_message(true, 'eventx_heartbeat', now()::text)",
+
+  "predicates": "isOutbox",
+  "predicates.isOutbox.type": "org.apache.kafka.connect.transforms.predicates.TopicNameMatches",
+  "predicates.isOutbox.pattern": "eventx\\.booking\\.public\\.outbox_events",
+
+  "transforms": "outbox",
+  "transforms.outbox.type": "io.debezium.transforms.outbox.EventRouter",
+  "transforms.outbox.predicate": "isOutbox",
+  "transforms.outbox.table.field.event.id": "event_id",
+  "transforms.outbox.table.field.event.key": "key",
+  "transforms.outbox.table.field.event.payload": "envelope",
+  "transforms.outbox.route.by.field": "topic",
+  "transforms.outbox.route.topic.replacement": "${routedByValue}",
+  "transforms.outbox.table.fields.additional.placement": "event_id:header:event_id,type:header:type,request_id:header:request_id",
+  "transforms.outbox.table.op.invalid.behavior": "fatal",
+
+  "key.converter": "org.apache.kafka.connect.storage.StringConverter",
+  "value.converter": "org.apache.kafka.connect.storage.StringConverter",
+  "header.converter": "org.apache.kafka.connect.storage.StringConverter",
+
+  "errors.tolerance": "none"
+}

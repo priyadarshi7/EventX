@@ -1,0 +1,124 @@
+services:
+  db:
+    image: postgres:17-alpine
+    # wal_level=logical lets Debezium read row changes from the write-ahead log. A replication slot
+    # makes Postgres KEEP the log until the reader has it, so a stopped reader can fill the disk:
+    # max_slot_wal_keep_size bounds that (past it the slot is lost and must be rebuilt).
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_slot_wal_keep_size=2GB"]
+    environment:
+      POSTGRES_USER: eventx
+      POSTGRES_PASSWORD: eventx
+      POSTGRES_DB: eventx
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eventx -d eventx"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+  
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      
+
+  # Single-node Kafka in KRaft mode (no ZooKeeper). Development only: one broker means
+  # replication factor 1, so there is no fault tolerance. Production uses a managed cluster.
+  kafka:
+    image: apache/kafka:3.9.0
+    ports:
+      - "9092:9092"   # host (your Go services, via localhost)
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_LISTENERS: HOST://:9092,CONTROLLER://:9093,INTERNAL://:19092
+      KAFKA_ADVERTISED_LISTENERS: HOST://localhost:9092,INTERNAL://kafka:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: HOST:PLAINTEXT,CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  # Kafka Connect running the Debezium Postgres connector: copies booking's outbox rows from the
+  # write-ahead log to Kafka. Configure it with:  python scripts/cdc.py setup
+  connect:
+    image: quay.io/debezium/connect:3.6.4.Final
+    ports:
+      - "127.0.0.1:8093:8083" # the REST API has no authentication: this machine only
+    environment:
+      BOOTSTRAP_SERVERS: kafka:19092
+      GROUP_ID: eventx-connect
+      CONFIG_STORAGE_TOPIC: eventx.connect.configs
+      OFFSET_STORAGE_TOPIC: eventx.connect.offsets
+      STATUS_STORAGE_TOPIC: eventx.connect.status
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+      # How often progress is saved (and reported to Postgres). After a crash, at most this much is
+      # sent again.
+      OFFSET_FLUSH_INTERVAL_MS: 10000
+      # After a worker drops out of the group (a Kafka outage is enough), Connect waits this long
+      # before handing its tasks out again. The default is 5 minutes, meant to avoid shuffling tasks
+      # during rolling restarts of several workers; with one worker it only delays every ticket.
+      CONNECT_SCHEDULED_REBALANCE_MAX_DELAY_MS: 10000
+      # Lets a connector config say ${env:NAME} instead of containing the password.
+      CONNECT_CONFIG_PROVIDERS: env
+      CONNECT_CONFIG_PROVIDERS_ENV_CLASS: org.apache.kafka.common.config.provider.EnvVarConfigProvider
+      DEBEZIUM_DB_PASSWORD: ${DEBEZIUM_DB_PASSWORD:-debezium-dev-password}
+      HEAP_OPTS: -Xms256M -Xmx768M
+    depends_on:
+      db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:8083/connectors"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  # Metrics + alert rules. UI: http://localhost:9090 (the Alerts tab shows what is firing).
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d"]
+    ports:
+      - "9090:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # reach services running on the host
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+
+  # Dashboards. UI: http://localhost:3001 (admin / admin, development only).
+  grafana:
+    image: grafana/grafana:11.4.0
+    ports:
+      - "3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    depends_on:
+      - prometheus
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+volumes:
+  pgdata:
+    

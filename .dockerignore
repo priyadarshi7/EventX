@@ -1,0 +1,14 @@
+# What a Docker build is allowed to see. The context is the repository root, which also holds
+# .env with real keys, so this is an ALLOW list: everything is left out unless a line lets it in.
+# A new folder with a secret in it is then excluded without anyone having to remember.
+# Check it with:  python scripts/build_images.py --check-context
+*
+!libs
+!services
+
+# And inside what was let in:
+**/.env
+**/.env.*
+**/*.exe
+**/*_test.go
+**/testdata

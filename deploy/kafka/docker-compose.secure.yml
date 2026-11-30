@@ -1,0 +1,49 @@
+# A Kafka broker with authentication and ACLs, on its own port, so the access rules can be run and
+# tested without touching the everyday dev broker.
+#
+#   docker compose -p eventx-kafka-secure -f deploy/kafka/docker-compose.secure.yml up -d --wait
+#   docker exec eventx-kafka-secure bash /provision/provision.sh
+#
+# THE PASSWORDS BELOW ARE FOR THIS LOCAL TEST BROKER ONLY. Production uses SCRAM or mTLS with
+# credentials from a secret manager, over TLS (SASL_SSL), and replication factor 3.
+services:
+  kafka-secure:
+    image: apache/kafka:3.9.0
+    container_name: eventx-kafka-secure
+    ports:
+      - "9192:9192"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9193
+      # CLIENT is the only published port and requires a username and password. CONTROLLER and
+      # INTERNAL are plaintext but reachable only from inside the container (used to administer it).
+      KAFKA_LISTENERS: CLIENT://:9192,CONTROLLER://:9193,INTERNAL://:19192
+      KAFKA_ADVERTISED_LISTENERS: CLIENT://localhost:9192,INTERNAL://localhost:19192
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CLIENT:SASL_PLAINTEXT,CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+      KAFKA_LISTENER_NAME_CLIENT_PLAIN_SASL_JAAS_CONFIG: >-
+        org.apache.kafka.common.security.plain.PlainLoginModule required
+        user_booking="booking-secret"
+        user_notification="notification-secret"
+        user_payment="payment-secret"
+        user_operator="operator-secret";
+      # Nothing is allowed unless an ACL says so. ANONYMOUS can only arrive through the two internal
+      # listeners, which are not published.
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND: "false"
+      KAFKA_SUPER_USERS: User:ANONYMOUS
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    volumes:
+      - ./provision.sh:/provision/provision.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19192 >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 20

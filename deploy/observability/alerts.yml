@@ -1,0 +1,253 @@
+# Alerts are written about SYMPTOMS a customer or the business would feel, with a `for:` long
+# enough that a blip does not page anyone. Each has a one-line "what to do first".
+groups:
+  - name: eventx
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.service }} is not answering scrapes"
+          action: "Start it (python scripts/run_service.py {{ $labels.service }}) or check its log; if it is running, check its port."
+
+      - alert: HighErrorRate
+        expr: |
+          sum by (service) (rate(eventx_http_requests_total{status=~"5.."}[5m]))
+            / sum by (service) (rate(eventx_http_requests_total[5m])) > 0.05
+          and sum by (service) (rate(eventx_http_requests_total[5m])) > 0.05
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.service }}: over 5% of requests are failing with 5xx"
+          action: "Find a failing request id in the gateway log and follow it through the service logs (same X-Request-Id)."
+
+      # gRPC failures that mean "something is broken". NotFound and FailedPrecondition are answers
+      # (an unknown show, a lapsed hold), not faults, so they are deliberately not counted.
+      - alert: GRPCErrorRate
+        expr: |
+          sum by (service) (rate(eventx_grpc_requests_total{code=~"Internal|Unavailable|DeadlineExceeded|Unauthenticated|Unknown"}[5m]))
+            / sum by (service) (rate(eventx_grpc_requests_total[5m])) > 0.05
+          and sum by (service) (rate(eventx_grpc_requests_total[5m])) > 0.05
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.service }}: over 5% of gRPC calls are failing"
+          action: "Unauthenticated = INTERNAL_TOKEN differs between caller and server. Otherwise follow the request id into the server log."
+
+      # Dead letters never resolve by themselves: a person has to look, fix, and replay or discard.
+      - alert: DeadLettersPending
+        expr: eventx_dead_letter_pending > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.group }} has {{ $value }} dead-lettered event(s) from {{ $labels.topic }}"
+          action: "cd libs/kafkax && go run ./cmd/dlq -group {{ $labels.group }}  (read the error, fix the cause, then -action replay -limit N). "
+
+      # The broker deletes dead letters after their retention. Warn while there is still time.
+      - alert: DeadLettersExpiring
+        expr: eventx_dead_letter_expiring > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.group }}: {{ $value }} dead letter(s) will soon be deleted unhandled"
+          action: "Replay or deliberately discard them now: cd libs/kafkax && go run ./cmd/dlq -group {{ $labels.group }}"
+
+      - alert: RetriesPilingUp
+        expr: sum by (group) (eventx_consumer_group_lag{group=~".*[.]retry-.*"}) > 50
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.group }}: {{ $value }} events are waiting for a delayed retry"
+          action: "A dependency is down (auth, catalog or the mail server): the consumer log names it. After 30 minutes these dead-letter."
+
+      # The saga coordinator orders refunds; these watch that they actually happen.
+      - alert: SagaRefundStuck
+        expr: eventx_saga_refunds_stuck > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value }} refund(s) keep failing: customers are waiting for their money"
+          action: "SELECT order_id, payment_id, reason, attempts, last_error FROM saga_refunds WHERE state = 'pending' ORDER BY attempts DESC (database booking). Check payment and the gateway."
+
+      - alert: SagaRefundsSlow
+        expr: eventx_saga_oldest_refund_seconds > 900
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "a refund ordered over 15 minutes ago is still not settled"
+          action: "Is payment running and reachable on PAYMENT_GRPC_ADDR? Is the gateway accepting refunds?"
+
+      - alert: SlowRequests
+        expr: histogram_quantile(0.95, sum by (le, service) (rate(eventx_http_request_duration_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.service }}: p95 latency above 1s"
+          action: "Check the database and the dependencies of the slowest route (see the per-route latency panel)."
+
+      - alert: OutboxStuck
+        expr: eventx_outbox_oldest_pending_seconds > 60
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "An order event has waited over a minute to reach Kafka"
+          action: "(OUTBOX_PUBLISHER=poll only) Is Kafka up? Is booking running with KAFKA_BROKERS set? Events are safe in the table and flow once fixed; tickets are delayed until then."
+
+      - alert: OutboxPublishFailing
+        expr: increase(eventx_outbox_publish_failures_total[5m]) > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Booking cannot publish to Kafka"
+          action: "Check broker health and the booking log line 'outbox relay failed'."
+
+      # Change data capture (Debezium). While any of these fire, events wait safely in Postgres.
+      - alert: CdcSlotMissing
+        expr: eventx_cdc_slot_present == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Debezium's replication slot does not exist: order events are not being published"
+          action: "python scripts/cdc.py status. New installation: cdc.py setup. A slot that disappeared: cdc.py rebuild --yes (re-sends stored events)."
+
+      - alert: CdcSlotInactive
+        expr: eventx_cdc_slot_present == 1 and eventx_cdc_slot_active == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "nothing is reading Debezium's replication slot; Postgres is keeping its log for it"
+          action: "Is the connect container up? python scripts/cdc.py status shows the task error; cdc.py restart."
+
+      # Connected is not the same as working: with Kafka down the slot can stay active while nothing
+      # advances. A quiet system still advances, thanks to the connector's heartbeat.
+      - alert: CdcNoProgress
+        expr: eventx_cdc_seconds_since_progress > 90
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Debezium has confirmed nothing for {{ $value }}s: order events are delayed"
+          action: "Is Kafka up? Check: docker logs deploy-connect-1 --since 5m, and python scripts/cdc.py status."
+
+      - alert: CdcRetainingWal
+        expr: eventx_cdc_slot_retained_bytes > 1e9
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "over 1 GB of write-ahead log is held for Debezium; at 2 GB (max_slot_wal_keep_size) the slot is lost"
+          action: "Fix the reader (cdc.py status / restart) before the limit; do not drop the slot unless you will rebuild."
+
+      - alert: CdcSlotLost
+        expr: eventx_cdc_slot_lost == 1
+        labels: { severity: critical }
+        annotations:
+          summary: "Postgres discarded log Debezium had not read: events are missing from Kafka"
+          action: "python scripts/cdc.py rebuild --yes re-sends every stored event (consumers de-duplicate). Do it within OUTBOX_RETENTION."
+
+      - alert: PaymentsUnsettled
+        expr: eventx_payments_unsettled > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value }} payment(s) in {{ $labels.status }} for over 5 minutes: customers paid and are waiting"
+          action: "Booking or the payment gateway is unreachable, or a refund keeps failing. See the payment log line 'needs a human' after 8 attempts."
+
+      - alert: ConsumerLagHigh
+        expr: eventx_consumer_group_lag{group!~".*[.]retry-.*"} > 100
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.group }} is {{ $value }} events behind on {{ $labels.topic }}"
+          action: "Is the notification service running? A poison event retried forever also shows as lag that never shrinks."
+
+      - alert: ConsumerNotCatchingUp
+        expr: eventx_consumer_group_lag{group!~".*[.]retry-.*"} > 0 and delta(eventx_consumer_group_lag{group!~".*[.]retry-.*"}[15m]) >= 0
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.group }} has had a backlog for 15 minutes without shrinking"
+          action: "Look for 'handling failed, will retry' in the notification log: SMTP credentials, auth or catalog down."
+
+      - alert: TicketsSlow
+        expr: histogram_quantile(0.95, sum by (le) (rate(eventx_ticket_delay_seconds_bucket[15m]))) > 60
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "p95 time from confirmation to ticket email is over a minute"
+          action: "Check the consumer lag and the SMTP provider."
+
+      # The waiting room. Its gauges are the same on every copy (they describe Redis): max().
+      # Its counters are per copy: sum().
+      - alert: WaitingRoomNotAdmitting
+        # "unless ... > 0", not "and ... == 0": a counter that does not exist yet has no rate
+        # at all, and comparing nothing with zero would never fire.
+        expr: |
+          (max by (event) (eventx_waitingroom_waiting) > 0 and max by (event) (eventx_waitingroom_selling) == 1)
+            unless sum by (event) (rate(eventx_waitingroom_admissions_total[2m])) > 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "buyers are waiting for event {{ $labels.event }} and nobody is being let in"
+          action: "Is the waiting room running, and can it reach Redis? Look for 'admission round failed' in its log."
+
+      - alert: WaitingRoomCannotReachRedis
+        expr: eventx_waitingroom_redis_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "the waiting room cannot read its queues: nobody new gets in"
+          action: "Check Redis. Admitted buyers can still finish. To open a sale to everyone, switch its queue off in the admin page."
+
+      - alert: WaitingRoomRoundsFailing
+        expr: increase(eventx_waitingroom_admission_failures_total[5m]) > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "admission rounds are failing now and then"
+          action: "The log line 'admission round failed' names the event and the error."
+
+      - alert: WaitingRoomManyAbsent
+        expr: |
+          sum by (event) (rate(eventx_waitingroom_skipped_total[10m]))
+            > sum by (event) (rate(eventx_waitingroom_admissions_total[10m]))
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "event {{ $labels.event }}: most turns go to buyers who are no longer there"
+          action: "A long queue loses people, but a broken waiting page looks the same: check the gateway's 429 and 5xx answers on the queue routes."
+
+      - alert: GateLookupFailing
+        expr: increase(eventx_booking_gate_lookup_failures_total[5m]) > 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "booking cannot tell whether shows are queued and is refusing them (503)"
+          action: "Check booking's database, and that migration 000009 has been applied."
+
+      # Expired passes are normal. Badly signed ones with no good ones at all means the two
+      # services do not share a key pair.
+      - alert: AdmissionPassesAllRejected
+        expr: |
+          sum(rate(eventx_booking_gate_refusals_total{reason="invalid"}[5m])) > 0.1
+            and sum(rate(eventx_booking_passes_accepted_total[5m])) == 0
+        for: 3m
+        labels: { severity: critical }
+        annotations:
+          summary: "booking rejects every admission pass as invalid: admitted buyers cannot buy"
+          action: "PASS_PUBLIC_KEY (booking) must be the public half of PASS_SEED (waiting room)."
+
+      - alert: GateWithoutPassKey
+        expr: increase(eventx_booking_gate_refusals_total{reason="not_configured"}[5m]) > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "a booking copy has gated events but no PASS_PUBLIC_KEY: it refuses everyone"
+          action: "Set PASS_PUBLIC_KEY on every booking copy."
+
+      - alert: RateLimiterDegraded
+        expr: increase(eventx_gateway_limiter_fallback_total[5m]) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "The gateway cannot reach Redis: rate limits are per process (looser than configured)"
+          action: "Check Redis."
